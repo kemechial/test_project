@@ -1,39 +1,79 @@
 import os
+import subprocess
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
 
-from PyLTSpice import SimRunner, SpiceEditor, RawRead  # may vary by version
+# ---- Robust imports across PyLTSpice/spicelib packaging ----
+try:
+    # many installs re-export these from PyLTSpice
+    from PyLTSpice import SpiceEditor, RawRead
+except Exception:
+    # fallback if they are only in spicelib
+    from spicelib import SpiceEditor
+    from spicelib.raw.raw_read import RawRead
+
 
 LTSPICE_EXE = r"C:\Program Files\ADI\LTspice\LTspice.exe"
-NETLIST = r"..\ltspice\netlists\buck_hello.cir"
-RUN_DIR = r"..\ltspice\runs\buck_hello"
 
-os.makedirs(RUN_DIR, exist_ok=True)
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]  # project root (python/ is one level down)
+TEMPLATE_CIR = ROOT / "ltspice" / "netlists" / "buck_hello.cir"
+RUN_DIR      = ROOT / "ltspice" / "runs" / "buck_hello"
+RESULTS_DIR  = ROOT / "results"
+
+RUN_DIR.mkdir(parents=True, exist_ok=True)
+RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+
 
 def run_one(vin, rload):
-    editor = SpiceEditor(NETLIST)
-    editor.set_parameter("VIN", vin)
-    editor.set_parameter("RLOAD", rload)
+    # Create a unique netlist per run
+    run_name = f"buck_VIN{vin}_R{rload}".replace(".", "p")
+    cir_path = os.path.join(RUN_DIR, run_name + ".cir")
 
-    runner = SimRunner(output_folder=RUN_DIR, simulator=LTSPICE_EXE)
-    raw_path, log_path = runner.run_now(editor)
+    # Edit parameters into the per-run netlist
+    ed = SpiceEditor(TEMPLATE_CIR)
+    ed.set_parameter("VIN", vin)
+    ed.set_parameter("RLOAD", rload)
+    ed.save_netlist(cir_path)
 
+    # Run LTspice in batch
+    cmd = [LTSPICE_EXE, "-b", "-run", cir_path]
+    subprocess.run(cmd, check=True)
+
+    raw_path = cir_path.replace(".cir", ".raw")
+    log_path = cir_path.replace(".cir", ".log")
+
+    # Read waveforms
     raw = RawRead(raw_path)
-    t = raw.get_trace("time").get_wave()
-    vout = raw.get_trace("V(vout)").get_wave()
-    iin = raw.get_trace("I(V1)").get_wave()
 
-    # compute metrics over the last 40% of sim (avoid startup)
-    t0 = t[int(0.6*len(t))]
-    mask = t >= t0
-    vout_avg = float(np.mean(vout[mask]))
-    vout_pp = float(np.max(vout[mask]) - np.min(vout[mask]))
+    # Be tolerant to case differences
+    def trace(name_variants):
+        last_err = None
+        for nm in name_variants:
+            try:
+                return raw.get_trace(nm).get_wave()
+            except Exception as e:
+                last_err = e
+        raise last_err
 
-    # crude power estimate (sign conventions can vary; sanity-check)
-    pin = float(np.mean(vin * iin[mask]))
-    pout = float(np.mean((vout[mask]**2) / rload))
-    eff = pout / pin if pin > 1e-9 else np.nan
+    t    = trace(["time"])
+    vout = trace(["V(vout)", "V(VOUT)"])
+    iin  = trace(["I(V1)", "I(v1)"])
+
+    # Metrics over final portion of sim to avoid startup
+    idx0 = int(0.6 * len(t))
+    vout_ss = vout[idx0:]
+    iin_ss  = iin[idx0:]
+
+    vout_avg = float(np.mean(vout_ss))
+    vout_pp  = float(np.max(vout_ss) - np.min(vout_ss))
+
+    # Note: LTspice current through a voltage source is defined from + to - terminal.
+    # Often input current comes out negative, so take Pin = -VIN * mean(I(V1))
+    pin  = float(-vin * np.mean(iin_ss))
+    pout = float(np.mean((vout_ss ** 2) / rload))
+    eff  = pout / pin if pin > 1e-9 else np.nan
 
     return {
         "VIN": vin,
@@ -47,27 +87,18 @@ def run_one(vin, rload):
         "log": log_path,
     }
 
-VIN_LIST = [8, 12, 16]
-RLOAD_LIST = [2, 5, 10]
 
-rows = []
-for vin in VIN_LIST:
-    for rload in RLOAD_LIST:
-        rows.append(run_one(vin, rload))
+if __name__ == "__main__":
+    VIN_LIST = [8, 12, 16]
+    RLOAD_LIST = [2, 5, 10]
 
-df = pd.DataFrame(rows)
-df.to_csv(os.path.join(RUN_DIR, "metrics.csv"), index=False)
-print(df)
+    rows = []
+    for vin in VIN_LIST:
+        for rload in RLOAD_LIST:
+            rows.append(run_one(vin, rload))
 
-# Example plot: Vout_avg vs load for each VIN
-plt.figure()
-for vin in VIN_LIST:
-    sub = df[df["VIN"] == vin].sort_values("RLOAD")
-    plt.plot(sub["RLOAD"], sub["VOUT_AVG"], marker="o", label=f"VIN={vin}V")
-plt.xlabel("RLOAD (ohm)")
-plt.ylabel("VOUT_AVG (V)")
-plt.grid(True)
-plt.legend()
-plt.tight_layout()
-plt.savefig(os.path.join(RUN_DIR, "vout_avg_vs_rload.png"), dpi=200)
-plt.show()
+    df = pd.DataFrame(rows).sort_values(["VIN", "RLOAD"])
+    out_csv = os.path.join(RESULTS_DIR, "metrics.csv")
+    df.to_csv(out_csv, index=False)
+    print(df)
+    print(f"\nSaved: {out_csv}")

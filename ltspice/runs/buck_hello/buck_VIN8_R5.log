@@ -1,0 +1,17 @@
+LTspice 26.0.1 for Windows
+Circuit: C:\Users\kaane\Python_LTSpice\Projects\test_project\ltspice\runs\buck_hello\buck_VIN8_R5.cir
+Start Time: Mon Feb 16 18:07:19 2026
+solver = Normal
+Maximum thread count: 12
+tnom = 27
+temp = 27
+method = trap
+Direct Newton iteration succeeded in finding operating point.
+Total elapsed time: 0.497 seconds.
+
+Files loaded:
+C:\Users\kaane\Python_LTSpice\Projects\test_project\ltspice\runs\buck_hello\buck_VIN8_R5.cir
+C:\Users\kaane\AppData\Local\LTspice\lib\cmp\standard.dio
+
+vout_avg: AVG(V(VOUT) )=2.87286682597 FROM 0.003 TO 0.005
+vout_ripple_pp: PP(V(VOUT) )=0.00624752044678 FROM 0.003 TO 0.005
